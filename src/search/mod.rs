@@ -37,9 +37,11 @@ impl SearchEngine {
 
         let mut results = Vec::new();
         let mut statuses = Vec::new();
+        let mut successful_sources = 0usize;
         for outcome in outcomes {
             match outcome {
                 Ok((source, mut entries)) => {
+                    successful_sources += 1;
                     statuses.push(SourceStatus { source: source.name.into(), status: "ok".into(), count: entries.len(), error: None });
                     results.append(&mut entries);
                 }
@@ -49,6 +51,8 @@ impl SearchEngine {
                 }
             }
         }
+
+        if successful_sources == 0 { return Err(SearchError::AllSourcesFailed); }
 
         let mut seen = HashSet::new();
         results.retain(|item| seen.insert(item.url.to_lowercase()));
@@ -86,7 +90,8 @@ impl SearchEngine {
             let link = entry.links.iter().find(|l| l.rel.as_deref().unwrap_or("alternate") == "alternate")
                 .or_else(|| entry.links.first()).map(|l| l.href.clone());
             let Some(url) = link else { continue };
-            let published_at = entry.published.or(entry.updated).unwrap_or_else(Utc::now);
+            let published_at = entry.published.or(entry.updated)
+                .map(|date| date.with_timezone(&Utc)).unwrap_or_else(Utc::now);
             results.push(SearchResult {
                 title, url, summary: clean_text(&summary, 600), source: source.name.into(),
                 published_at, score,
