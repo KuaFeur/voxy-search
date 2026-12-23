@@ -170,7 +170,7 @@ async fn main() {
         .layer(RequestBodyLimitLayer::new(16 * 1024))
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
-            Duration::from_secs(12),
+            Duration::from_secs(20),
         ))
         .layer(TraceLayer::new_for_http())
         .with_state(AppState {
