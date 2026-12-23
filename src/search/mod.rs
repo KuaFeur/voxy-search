@@ -27,6 +27,10 @@ pub struct SearchEngine {
 
 impl SearchEngine {
     pub fn new() -> Self {
+        let mut default_headers = header::HeaderMap::new();
+        default_headers.insert(header::ACCEPT, header::HeaderValue::from_static(
+            "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9"
+        ));
         let client = Client::builder()
             .user_agent("Voxy-search/0.2 (+https://voxy-bot.xyz)")
             .connect_timeout(Duration::from_secs(3))
@@ -34,9 +38,7 @@ impl SearchEngine {
             .pool_idle_timeout(Duration::from_secs(30))
             .pool_max_idle_per_host(3)
             .redirect(reqwest::redirect::Policy::none())
-            .default_headers([(header::ACCEPT, header::HeaderValue::from_static(
-                "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9"
-            ))])
+            .default_headers(default_headers)
             .build().expect("valid RSS HTTP client");
         Self {
             client,
