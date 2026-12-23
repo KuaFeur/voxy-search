@@ -90,7 +90,7 @@ async fn main() {
         .route("/v1/search", get(search))
         .route("/v1/article", get(article))
         .layer(RequestBodyLimitLayer::new(16 * 1024))
-        .layer(TimeoutLayer::new(Duration::from_secs(12)))
+        .layer(TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, Duration::from_secs(12)))
         .layer(TraceLayer::new_for_http())
         .with_state(AppState { engine: SearchEngine::new(), api_key });
 
