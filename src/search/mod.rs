@@ -94,7 +94,7 @@ impl SearchEngine {
                 .max_capacity(512)
                 .time_to_live(Duration::from_secs(300))
                 .build(),
-            concurrency: Arc::new(Semaphore::new(32)),
+            concurrency: Arc::new(Semaphore::new(4)),
         }
     }
 
@@ -319,7 +319,13 @@ impl SearchEngine {
                     .or_else(|| entry.links.first())
                     .map(|link| link.href.clone())?;
 
-                let resolved_url = self.resolve_frontieres_url(&link).await.ok()?;
+                let resolved_url = match self.resolve_frontieres_url(&link).await {
+                    Ok(url) => url,
+                    Err(error) => {
+                        warn!(error = %error, "skipping unresolved Frontières article URL");
+                        return None;
+                    }
+                };
                 let summary = entry
                     .summary
                     .map(|value| clean_html_text(&value.content, 600))
