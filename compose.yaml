@@ -1,0 +1,21 @@
+services:
+  voxy-search:
+    image: ghcr.io/kuafeur/voxy-search:latest
+    container_name: voxy-search
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    env_file:
+      - .env
+    environment:
+      BIND_ADDR: 0.0.0.0:8080
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 64
+    mem_limit: 256m
+    cpus: 1.0
