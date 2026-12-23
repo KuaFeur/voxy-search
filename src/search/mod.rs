@@ -194,3 +194,7 @@ mod tests {
         assert_eq!(canonical_url("https://example.com/a/?utm_source=x#top"), "https://example.com/a");
     }
 }
+
+impl Default for SearchEngine {
+    fn default() -> Self { Self::new() }
+}
