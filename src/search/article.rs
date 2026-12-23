@@ -56,3 +56,7 @@ impl ArticleExtractor {
         })
     }
 }
+
+impl Default for ArticleExtractor {
+    fn default() -> Self { Self::new() }
+}
