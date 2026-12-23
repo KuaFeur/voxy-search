@@ -134,7 +134,7 @@ mod tests {
 
     #[test]
     fn clean_text_collapses_whitespace_and_limits_characters() {
-        assert_eq!(clean_text("  first\\n\\tsecond   third ", 12), "first second");
+        assert_eq!(clean_text("  first\n\tsecond   third ", 12), "first second");
         assert_eq!(clean_text("abcdef", 3), "abc");
     }
 }
