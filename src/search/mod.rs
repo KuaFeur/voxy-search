@@ -119,3 +119,22 @@ pub enum SearchError {
     #[error("all sources failed")]
     AllSourcesFailed,
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::{clean_text, relevance};
+
+    #[test]
+    fn relevance_requires_at_least_one_matching_term() {
+        assert_eq!(relevance("android security update", "android update"), 100);
+        assert_eq!(relevance("android security update", "android iphone"), 50);
+        assert_eq!(relevance("android security update", "windows"), 0);
+    }
+
+    #[test]
+    fn clean_text_collapses_whitespace_and_limits_characters() {
+        assert_eq!(clean_text("  first\\n\\tsecond   third ", 12), "first second");
+        assert_eq!(clean_text("abcdef", 3), "abc");
+    }
+}
