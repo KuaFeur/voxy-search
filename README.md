@@ -25,7 +25,7 @@ The four RSS URLs are configured endpoints, not a guarantee of uptime. Each prov
 - RSS response streaming with a 4 MiB limit; article extraction capped at 3 MiB.
 - URL normalization and deduplication.
 - Keyword relevance scoring and publication-date tie-breaking.
-- In-memory LRU/TTL-style cache (Moka), 5-minute TTL, maximum 512 entries.
+- In-memory TTL cache (Moka), 5-minute TTL, maximum 512 entries.
 - Per-provider status and error reporting.
 - Article text extraction for the five publisher domains.
 - Optional API-key authentication.
