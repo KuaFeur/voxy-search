@@ -512,6 +512,10 @@ fn canonical_url(raw: &str) -> String {
         return raw.to_lowercase();
     };
     url.set_fragment(None);
+    if url.path().len() > 1 {
+        let path = url.path().trim_end_matches('/').to_owned();
+        url.set_path(&path);
+    }
     let retained = url
         .query_pairs()
         .filter(|(key, _)| {
