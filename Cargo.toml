@@ -1,6 +1,6 @@
 [package]
 name = "voxy-search"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
@@ -22,6 +22,8 @@ tower-http = { version = "0.6", features = ["trace", "limit", "timeout"] }
 futures-util = "0.3"
 moka = { version = "0.12", features = ["future"] }
 scraper = "0.22"
+subtle = "2"
+dotenvy = "0.15"
 
 [profile.release]
 lto = "thin"
