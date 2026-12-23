@@ -8,7 +8,8 @@ use feed_rs::parser;
 use futures_util::stream::{self, StreamExt};
 use moka::future::Cache;
 use reqwest::{header, Client};
-use std::{collections::HashSet, time::Duration};
+use std::{collections::HashSet, sync::Arc, time::Duration};
+use tokio::sync::Semaphore;
 use tracing::{debug, warn};
 pub use article::{ArticleContent, ArticleExtractor};
 pub use types::{SearchResponse, SearchResult, SourceStatus};
@@ -21,6 +22,7 @@ pub struct SearchEngine {
     web: WebSearchProvider,
     article: ArticleExtractor,
     cache: Cache<String, SearchResponse>,
+    concurrency: Arc<Semaphore>,
 }
 
 impl SearchEngine {
@@ -41,6 +43,7 @@ impl SearchEngine {
             web: WebSearchProvider::new(),
             article: ArticleExtractor::new(),
             cache: Cache::builder().max_capacity(512).time_to_live(Duration::from_secs(300)).build(),
+            concurrency: Arc::new(Semaphore::new(32)),
         }
     }
 
@@ -48,7 +51,8 @@ impl SearchEngine {
 
     pub async fn search(&self, query: &str, limit: usize) -> Result<SearchResponse, SearchError> {
         let key = format!("{}:{}", query.trim().to_lowercase(), limit);
-        if let Some(hit) = self.cache.get(&key).await { return Ok(hit); }
+        if let Some(mut hit) = self.cache.get(&key).await { hit.query = query.to_string(); return Ok(hit); }
+        let _permit = self.concurrency.acquire().await.map_err(|_| SearchError::ShuttingDown)?;
         let result = self.search_uncached(query, limit).await?;
         self.cache.insert(key, result.clone()).await;
         Ok(result)
@@ -105,8 +109,22 @@ impl SearchEngine {
     }
 
     async fn fetch_source(&self, source: &'static Source, query: &str) -> Result<(&'static Source, Vec<SearchResult>), (&'static str, String)> {
-        let response = self.client.get(source.feed_url).send().await
-            .map_err(|e| (source.name, format!("request failed: {e}")))?;
+        let mut last_error = String::from("request failed");
+        let mut response = None;
+        for attempt in 0..2 {
+            match self.client.get(source.feed_url).send().await {
+                Ok(reply) if reply.status().is_server_error() || reply.status() == reqwest::StatusCode::TOO_MANY_REQUESTS => {
+                    last_error = format!("HTTP {}", reply.status());
+                    if attempt == 0 { tokio::time::sleep(Duration::from_millis(200)).await; }
+                }
+                Ok(reply) => { response = Some(reply); break; }
+                Err(error) => {
+                    last_error = format!("request failed: {error}");
+                    if attempt == 0 { tokio::time::sleep(Duration::from_millis(200)).await; }
+                }
+            }
+        }
+        let response = response.ok_or((source.name, last_error))?;
         if !response.status().is_success() { return Err((source.name, format!("HTTP {}", response.status()))); }
         let ct = response.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("");
         if !(ct.contains("xml") || ct.contains("rss") || ct.contains("atom")) {
@@ -170,6 +188,8 @@ fn canonical_url(raw: &str) -> String {
 pub enum SearchError {
     #[error("all sources failed")]
     AllSourcesFailed,
+    #[error("search service is shutting down")]
+    ShuttingDown,
 }
 
 #[cfg(test)]
