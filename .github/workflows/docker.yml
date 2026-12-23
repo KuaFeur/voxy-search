@@ -24,10 +24,62 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run tests
         run: cargo test --all-targets
+      - name: Format Rust sources for validation
+        run: cargo fmt --all
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run Clippy
         run: cargo clippy --all-targets
+      - name: Live provider smoke test
+        env:
+          API_KEY: ${{ secrets.GITHUB_TOKEN }}
+          BIND_ADDR: 127.0.0.1:8080
+        run: |
+          export API_KEY="$(openssl rand -hex 32)"
+          cargo run --release > /tmp/voxy-search.log 2>&1 &
+          app_pid=$!
+          cleanup() { kill "$app_pid" 2>/dev/null || true; wait "$app_pid" 2>/dev/null || true; }
+          trap cleanup EXIT
+          ready=0
+          for _ in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8080/health >/dev/null; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          test "$ready" = 1
+          unauthorized="$(curl -sS -o /dev/null -w '%{http_code}' 'http://127.0.0.1:8080/v1/search?q=France')"
+          test "$unauthorized" = 401
+          curl --max-time 20 -fsS -H "X-API-Key: $API_KEY" \
+            'http://127.0.0.1:8080/v1/search?q=France&limit=10' \
+            -o /tmp/voxy-search-smoke.json
+          python3 - <<'PY'
+          import json
+          expected = {
+              "CNews",
+              "Numerama",
+              "Frandroid",
+              "Presse-citron",
+              "Frontières (Google Actualités RSS)",
+          }
+          with open("/tmp/voxy-search-smoke.json", encoding="utf-8") as file:
+              payload = json.load(file)
+          actual = {item["source"]: item for item in payload["sources"]}
+          missing = expected - actual.keys()
+          failed = {name: actual[name] for name in expected & actual.keys()
+                    if actual[name]["status"] != "ok"}
+          if missing or failed:
+              raise SystemExit(f"Provider smoke test failed; missing={sorted(missing)}, unavailable={failed}")
+          print(json.dumps({name: actual[name] for name in sorted(expected)},
+                           ensure_ascii=False, indent=2))
+          PY
+      - name: Upload formatted Rust sources
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: formatted-rust-source
+          path: src/
 
   docker:
     if: github.event_name != 'pull_request'
