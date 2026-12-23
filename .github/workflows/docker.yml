@@ -30,18 +30,19 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Run Clippy
         run: cargo clippy --all-targets
+      - name: Build release binary
+        run: cargo build --release
       - name: Live provider smoke test
         env:
-          API_KEY: ${{ secrets.GITHUB_TOKEN }}
           BIND_ADDR: 127.0.0.1:8080
         run: |
           export API_KEY="$(openssl rand -hex 32)"
-          cargo run --release > /tmp/voxy-search.log 2>&1 &
+          ./target/release/voxy-search > /tmp/voxy-search.log 2>&1 &
           app_pid=$!
           cleanup() { kill "$app_pid" 2>/dev/null || true; wait "$app_pid" 2>/dev/null || true; }
           trap cleanup EXIT
           ready=0
-          for _ in $(seq 1 60); do
+          for _ in $(seq 1 20); do
             if curl -fsS http://127.0.0.1:8080/health >/dev/null; then
               ready=1
               break
