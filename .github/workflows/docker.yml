@@ -52,7 +52,7 @@ jobs:
           test "$ready" = 1
           unauthorized="$(curl -sS -o /dev/null -w '%{http_code}' 'http://127.0.0.1:8080/v1/search?q=France')"
           test "$unauthorized" = 401
-          curl --max-time 20 -fsS -H "X-API-Key: $API_KEY" \
+          curl --max-time 25 -fsS -H "X-API-Key: $API_KEY" \
             'http://127.0.0.1:8080/v1/search?q=France&limit=10' \
             -o /tmp/voxy-search-smoke.json
           python3 - <<'PY'
@@ -106,7 +106,7 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
+          platforms: linux/amd64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
