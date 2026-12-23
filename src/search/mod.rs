@@ -131,7 +131,10 @@ impl SearchEngine {
         let normalized = query.to_lowercase();
         let rss_future = async {
             stream::iter(RSS_SOURCES.iter().copied())
-                .map(|source| async move { self.fetch_source(source, &normalized).await })
+                .map(|source| {
+                    let source_query = normalized.clone();
+                    async move { self.fetch_source(source, &source_query).await }
+                })
                 .buffer_unordered(4)
                 .collect::<Vec<_>>()
                 .await
