@@ -57,3 +57,7 @@ impl WebSearchProvider {
         Ok(results)
     }
 }
+
+impl Default for WebSearchProvider {
+    fn default() -> Self { Self::new() }
+}
