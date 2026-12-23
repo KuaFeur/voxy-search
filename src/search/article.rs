@@ -18,7 +18,7 @@ pub struct ArticleExtractor { client: Client }
 
 impl ArticleExtractor {
     pub fn new() -> Self {
-        let client = Client::builder().user_agent("Voxy-search/0.2 (+https://voxy-bot.xyz)")
+        let client = Client::builder().user_agent("Voxy-search/0.3 (+https://voxy-bot.xyz)")
             .connect_timeout(Duration::from_secs(3)).timeout(Duration::from_secs(7))
             .redirect(Policy::none()).build().expect("valid article HTTP client");
         Self { client }
