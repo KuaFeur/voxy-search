@@ -1,44 +1,73 @@
+mod article;
 mod sources;
 mod types;
+mod web;
 
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use feed_rs::parser;
 use futures_util::stream::{self, StreamExt};
+use moka::future::Cache;
 use reqwest::{header, Client};
 use std::{collections::HashSet, time::Duration};
 use tracing::{debug, warn};
+pub use article::{ArticleContent, ArticleExtractor};
 pub use types::{SearchResponse, SearchResult, SourceStatus};
-
-use sources::{Source, SOURCES};
+use sources::{Source, RSS_SOURCES};
+use web::WebSearchProvider;
 
 #[derive(Clone)]
-pub struct SearchEngine { client: Client }
+pub struct SearchEngine {
+    client: Client,
+    web: WebSearchProvider,
+    article: ArticleExtractor,
+    cache: Cache<String, SearchResponse>,
+}
 
 impl SearchEngine {
     pub fn new() -> Self {
         let client = Client::builder()
-            .user_agent("Voxy-search/0.1 (+https://voxy-bot.xyz)")
+            .user_agent("Voxy-search/0.2 (+https://voxy-bot.xyz)")
             .connect_timeout(Duration::from_secs(3))
             .timeout(Duration::from_secs(7))
             .pool_idle_timeout(Duration::from_secs(30))
-            .pool_max_idle_per_host(2)
-            .redirect(reqwest::redirect::Policy::limited(3))
-            .default_headers([(header::ACCEPT, header::HeaderValue::from_static("application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, text/html;q=0.8"))])
-            .build().expect("valid HTTP client configuration");
-        Self { client }
+            .pool_max_idle_per_host(3)
+            .redirect(reqwest::redirect::Policy::none())
+            .default_headers([(header::ACCEPT, header::HeaderValue::from_static(
+                "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9"
+            ))])
+            .build().expect("valid RSS HTTP client");
+        Self {
+            client,
+            web: WebSearchProvider::new(),
+            article: ArticleExtractor::new(),
+            cache: Cache::builder().max_capacity(512).time_to_live(Duration::from_secs(300)).build(),
+        }
     }
 
-    pub async fn search(&self, query: &str, limit: usize) -> Result<SearchResponse, SearchError> {
-        let normalized = query.to_lowercase();
-        let outcomes = stream::iter(SOURCES.iter().copied())
-            .map(|source| self.fetch_source(source, &normalized))
-            .buffer_unordered(5)
-            .collect::<Vec<_>>().await;
+    pub fn article_extractor(&self) -> &ArticleExtractor { &self.article }
 
+    pub async fn search(&self, query: &str, limit: usize) -> Result<SearchResponse, SearchError> {
+        let key = format!("{}:{}", query.trim().to_lowercase(), limit);
+        if let Some(hit) = self.cache.get(&key).await { return Ok(hit); }
+        let result = self.search_uncached(query, limit).await?;
+        self.cache.insert(key, result.clone()).await;
+        Ok(result)
+    }
+
+    async fn search_uncached(&self, query: &str, limit: usize) -> Result<SearchResponse, SearchError> {
+        let normalized = query.to_lowercase();
+        let rss_future = async {
+            stream::iter(RSS_SOURCES.iter().copied())
+                .map(|source| self.fetch_source(source, &normalized))
+                .buffer_unordered(4)
+                .collect::<Vec<_>>().await
+        };
+        let (rss_outcomes, frontieres) = tokio::join!(rss_future, self.web.search_frontieres(query, limit));
         let mut results = Vec::new();
         let mut statuses = Vec::new();
         let mut successful_sources = 0usize;
-        for outcome in outcomes {
+
+        for outcome in rss_outcomes {
             match outcome {
                 Ok((source, mut entries)) => {
                     successful_sources += 1;
@@ -46,55 +75,72 @@ impl SearchEngine {
                     results.append(&mut entries);
                 }
                 Err((name, message)) => {
-                    warn!(source = name, error = %message, "source unavailable");
+                    warn!(source = name, error = %message, "RSS source unavailable");
                     statuses.push(SourceStatus { source: name.into(), status: "unavailable".into(), count: 0, error: Some(message) });
                 }
             }
         }
 
-        if successful_sources == 0 { return Err(SearchError::AllSourcesFailed); }
+        match frontieres {
+            Ok(mut entries) => {
+                successful_sources += 1;
+                let count = entries.len();
+                statuses.push(SourceStatus { source: "Frontières (web search)".into(), status: "ok".into(), count, error: None });
+                results.append(&mut entries);
+            }
+            Err(message) => {
+                warn!(source = "Frontières", error = %message, "web search source unavailable");
+                statuses.push(SourceStatus { source: "Frontières (web search)".into(), status: "unavailable".into(), count: 0, error: Some(message) });
+            }
+        }
 
+        if successful_sources == 0 { return Err(SearchError::AllSourcesFailed); }
         let mut seen = HashSet::new();
-        results.retain(|item| seen.insert(item.url.to_lowercase()));
+        results.retain(|item| seen.insert(canonical_url(&item.url)));
         results.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| b.published_at.cmp(&a.published_at)));
         results.truncate(limit);
-
         Ok(SearchResponse {
-            query: query.to_string(),
-            total: results.len(),
-            results,
-            sources: statuses,
-            generated_at: Utc::now(),
+            query: query.to_string(), total: results.len(), results, sources: statuses, generated_at: Utc::now(),
         })
     }
 
     async fn fetch_source(&self, source: &'static Source, query: &str) -> Result<(&'static Source, Vec<SearchResult>), (&'static str, String)> {
         let response = self.client.get(source.feed_url).send().await
             .map_err(|e| (source.name, format!("request failed: {e}")))?;
-        if !response.status().is_success() {
-            return Err((source.name, format!("HTTP {}", response.status())));
+        if !response.status().is_success() { return Err((source.name, format!("HTTP {}", response.status()))); }
+        let ct = response.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("");
+        if !(ct.contains("xml") || ct.contains("rss") || ct.contains("atom")) {
+            return Err((source.name, format!("unexpected content type: {ct}")));
         }
-        let bytes = response.bytes().await.map_err(|e| (source.name, format!("body read failed: {e}")))?;
-        if bytes.len() > 4 * 1024 * 1024 {
+        if response.content_length().is_some_and(|n| n > 4 * 1024 * 1024) {
             return Err((source.name, "feed exceeds 4 MiB limit".into()));
+        }
+        let mut response = response;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|e| (source.name, format!("body read failed: {e}")))? {
+            if bytes.len() + chunk.len() > 4 * 1024 * 1024 {
+                return Err((source.name, "feed exceeds 4 MiB limit".into()));
+            }
+            bytes.extend_from_slice(&chunk);
         }
         let feed = parser::parse(&bytes[..]).map_err(|e| (source.name, format!("invalid feed: {e}")))?;
         let mut results = Vec::new();
         for entry in feed.entries {
             let title = entry.title.map(|v| v.content).unwrap_or_default();
-            if title.is_empty() { continue; }
+            if title.trim().is_empty() { continue; }
             let summary = entry.summary.map(|v| v.content).unwrap_or_default();
-            let haystack = format!("{title} {summary}").to_lowercase();
-            let score = relevance(&haystack, query);
+            let score = relevance(&format!("{title} {summary}").to_lowercase(), query);
             if score == 0 { continue; }
             let link = entry.links.iter().find(|l| l.rel.as_deref().unwrap_or("alternate") == "alternate")
                 .or_else(|| entry.links.first()).map(|l| l.href.clone());
             let Some(url) = link else { continue };
+            let Ok(parsed) = url::Url::parse(&url) else { continue };
+            if parsed.scheme() != "https" { continue; }
             let published_at = entry.published.or(entry.updated)
                 .map(|date| date.with_timezone(&Utc)).unwrap_or_else(Utc::now);
             results.push(SearchResult {
-                title, url, summary: clean_text(&summary, 600), source: source.name.into(),
-                published_at, score,
+                title: clean_text(&title, 240), url: parsed.to_string(),
+                summary: clean_text(&summary, 600), source: source.name.into(), published_at, score,
             });
         }
         debug!(source = source.name, results = results.len(), "feed processed");
@@ -102,16 +148,22 @@ impl SearchEngine {
     }
 }
 
-fn relevance(text: &str, query: &str) -> u16 {
-    let terms: Vec<&str> = query.split_whitespace().filter(|s| s.len() > 1).collect();
+pub fn relevance(text: &str, query: &str) -> u16 {
+    let terms: Vec<&str> = query.split_whitespace().filter(|s| s.chars().count() > 1).collect();
     if terms.is_empty() { return 1; }
     let matched = terms.iter().filter(|term| text.contains(**term)).count();
     if matched == 0 { 0 } else { ((matched * 100) / terms.len()) as u16 }
 }
 
-fn clean_text(input: &str, max: usize) -> String {
-    let compact = input.split_whitespace().collect::<Vec<_>>().join(" ");
-    compact.chars().take(max).collect()
+pub fn clean_text(input: &str, max: usize) -> String {
+    input.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect()
+}
+
+fn canonical_url(raw: &str) -> String {
+    let Ok(mut url) = url::Url::parse(raw) else { return raw.to_lowercase() };
+    url.set_fragment(None);
+    url.set_query(None);
+    url.to_string().trim_end_matches('/').to_lowercase()
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -120,21 +172,25 @@ pub enum SearchError {
     AllSourcesFailed,
 }
 
-
 #[cfg(test)]
 mod tests {
-    use super::{clean_text, relevance};
+    use super::{canonical_url, clean_text, relevance};
 
     #[test]
-    fn relevance_requires_at_least_one_matching_term() {
+    fn relevance_scores_matching_terms() {
         assert_eq!(relevance("android security update", "android update"), 100);
         assert_eq!(relevance("android security update", "android iphone"), 50);
         assert_eq!(relevance("android security update", "windows"), 0);
     }
 
     #[test]
-    fn clean_text_collapses_whitespace_and_limits_characters() {
+    fn text_is_compacted_and_bounded() {
         assert_eq!(clean_text("  first\n\tsecond   third ", 12), "first second");
         assert_eq!(clean_text("abcdef", 3), "abc");
+    }
+
+    #[test]
+    fn canonical_url_removes_tracking_query_and_fragment() {
+        assert_eq!(canonical_url("https://example.com/a/?utm_source=x#top"), "https://example.com/a");
     }
 }
