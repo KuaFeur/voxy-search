@@ -26,7 +26,7 @@ impl ArticleExtractor {
 
     pub async fn extract(&self, raw_url: &str) -> Result<ArticleContent, String> {
         let url = Url::parse(raw_url).map_err(|_| "invalid URL".to_string())?;
-        if url.scheme() != "https" || !ALLOWED_HOSTS.contains(&url.host_str().unwrap_or_default()) {
+        if url.scheme() != "https" || url.port_or_known_default() != Some(443) || !url.username().is_empty() || url.password().is_some() || !ALLOWED_HOSTS.contains(&url.host_str().unwrap_or_default()) {
             return Err("URL host is not an allowed publisher".into());
         }
         let mut response = self.client.get(url.clone()).send().await.map_err(|e| format!("request failed: {e}"))?;
